@@ -8,6 +8,9 @@
   "build": {
     "command": "sh scripts/build.sh"
   },
+  // Required by `npx wrangler preview`, which Workers Builds runs for non-production branches.
+  // Empty means previews reuse the top-level settings.
+  "previews": {},
   "assets": {
     "directory": "./dist"
   }
