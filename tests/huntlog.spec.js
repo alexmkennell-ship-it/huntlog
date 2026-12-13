@@ -1,0 +1,285 @@
+// Regression tests for v0.9.1: full backups, all-or-nothing restore and the offline service worker.
+// Run from tests/: npm install && npx playwright test
+const { test, expect } = require('@playwright/test');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const PASS = 'correct horse battery';
+
+// Answers native dialogs in order. Each answer is true (OK) or false (Cancel); extra dialogs are accepted.
+function dialogs(page, answers = []) {
+  const seen = [];
+  page.on('dialog', d => {
+    seen.push(d.message());
+    const a = answers.length ? answers.shift() : true;
+    a ? d.accept() : d.dismiss();
+  });
+  return seen;
+}
+
+async function open(page) {
+  await page.goto('/');
+  await page.waitForFunction(() => typeof go === 'function');
+}
+
+async function waitForWorker(page) {
+  await page.waitForFunction(() => navigator.serviceWorker.controller, null, { timeout: 15000 });
+}
+
+function writeJSON(obj) {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'huntlog-')), 'backup.json');
+  fs.writeFileSync(file, JSON.stringify(obj));
+  return file;
+}
+
+// A small real JPEG, base64, made by the browser.
+async function jpeg(page) {
+  return page.evaluate(() => {
+    const c = document.createElement('canvas'); c.width = c.height = 8;
+    c.getContext('2d').fillRect(0, 0, 8, 8);
+    return c.toDataURL('image/jpeg').split(',')[1];
+  });
+}
+
+async function walletEnvelope(page) {
+  return page.evaluate(async pass => {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    return encryptWallet([], await deriveWallet(pass, salt), salt);
+  }, PASS);
+}
+
+function entry(id) {
+  return { species: 'Wild turkey', kind: 'Harvest', date: '2026-11-01', notes: '', location: '', quantity: 1, state: 'Illinois', id };
+}
+
+function fullBackup({ journal = [], pins = [], photos = [], wallet = null } = {}) {
+  return { format: 'huntlog-full-backup', version: 1, complete: true, missing: [], data: { journal, pins, gear: [], wallet: [], boundaries: [] }, photos: { version: 1, photos }, wallet };
+}
+
+async function restore(page, file) {
+  await page.evaluate(() => go('more'));
+  await page.setInputFiles('#backupInput', file);
+  await page.waitForFunction(() => !photoBusy);
+}
+
+const state = page => page.evaluate(async () => ({
+  journal: data.journal.map(x => x.id), pins: data.pins.length,
+  photos: (await photoAll()).map(p => p.entryId).sort(), wallet: !!(await vaultRead()),
+}));
+
+test.describe('full backup export', () => {
+  test('wallet read failure produces a labelled partial backup and keeps the reminder', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'a' }); save(); vaultRead = () => Promise.reject(Error('blocked')); go('home'); });
+    const seen = dialogs(page, [true]);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    expect(seen[0]).toContain('Could not read your license wallet');
+    expect(download.suggestedFilename()).toMatch(/^huntlog-partial-backup-/);
+    const body = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    expect(body.complete).toBe(false);
+    expect(body.missing).toEqual(['license wallet']);
+    expect(await page.evaluate(() => localStorage.getItem('huntlog-last-full-backup'))).toBeNull();
+    await expect(page.locator('#backupReminder #exportAll')).toBeVisible();
+  });
+
+  test('declining the partial backup downloads nothing', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.gear.push({ name: 'Knife', checked: false }); save(); vaultRead = () => Promise.reject(Error('blocked')); go('home'); });
+    dialogs(page, [false]);
+    let downloaded = false;
+    page.on('download', () => { downloaded = true; });
+    await page.click('#exportAll');
+    await page.waitForTimeout(500);
+    expect(downloaded).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem('huntlog-last-full-backup'))).toBeNull();
+  });
+
+  test('a complete backup records the download date and hides the reminder', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.pins.push({ name: 'Stand', kind: 'Stand', lat: 40, lon: -89, accuracy: 5 }); save(); go('home'); });
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    expect(download.suggestedFilename()).toMatch(/^huntlog-full-backup-/);
+    expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).complete).toBe(true);
+    expect(await page.evaluate(() => localStorage.getItem('huntlog-last-full-backup'))).toBe(await page.evaluate(() => localDate()));
+    await expect(page.locator('#backupReminder #exportAll')).toHaveCount(0);
+  });
+
+  test('reminder appears for a gear-only device', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.gear.push({ name: 'Knife', checked: false }); save(); go('home'); });
+    await expect(page.locator('#backupReminder #exportAll')).toBeVisible();
+  });
+
+  test('reminder appears for a wallet-only device', async ({ page }) => {
+    await open(page);
+    const envelope = await walletEnvelope(page);
+    await page.evaluate(e => vaultWrite(e, true), envelope);
+    await page.reload();
+    await expect(page.locator('#backupReminder #exportAll')).toBeVisible();
+  });
+});
+
+test.describe('full backup restore', () => {
+  test('photo write failure leaves existing records and wallet untouched', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.pins.push({ name: 'Old stand', kind: 'Stand', lat: 40, lon: -89, accuracy: 5 }); save(); });
+    const file = writeJSON(fullBackup({ journal: [entry('new')], photos: [{ id: 'p1', entryId: 'new', created: 1, jpeg: await jpeg(page) }], wallet: await walletEnvelope(page) }));
+    await page.evaluate(() => { photoWrite = () => Promise.reject(Error('QuotaExceededError')); });
+    const seen = dialogs(page);
+    await restore(page, file);
+    expect(seen.at(-1)).toContain('Nothing on this device was changed');
+    expect(await state(page)).toEqual({ journal: [], pins: 1, photos: [], wallet: false });
+  });
+
+  test('records save failure rolls back photos, removed photos and the wallet', async ({ page }) => {
+    await open(page);
+    const photo = await jpeg(page);
+    await page.evaluate(async b64 => {
+      data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'old' }); save();
+      await photoWrite([{ id: 'keepme', entryId: 'old', created: 1, blob: new Blob([from64(b64)], { type: 'image/jpeg' }) }]);
+    }, photo);
+    const file = writeJSON(fullBackup({ journal: [entry('new')], photos: [{ id: 'p1', entryId: 'new', created: 1, jpeg: photo }], wallet: await walletEnvelope(page) }));
+    await page.evaluate(() => { save = () => false; });
+    const seen = dialogs(page, [true, true]); // remove unlinked photo, then confirm restore
+    await restore(page, file);
+    expect(seen[0]).toContain('not linked to any entry');
+    expect(seen.at(-1)).toContain('safe to retry');
+    expect(await state(page)).toEqual({ journal: ['old'], pins: 0, photos: ['old'], wallet: false });
+  });
+
+  test('unlinked photos are kept or removed as chosen', async ({ page }) => {
+    await open(page);
+    const photo = await jpeg(page);
+    await page.evaluate(async b64 => {
+      data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'old' }); save();
+      await photoWrite([{ id: 'orphan', entryId: 'old', created: 1, blob: new Blob([from64(b64)], { type: 'image/jpeg' }) }]);
+    }, photo);
+    const file = writeJSON(fullBackup({ journal: [entry('new')], photos: [{ id: 'p1', entryId: 'new', created: 1, jpeg: photo }] }));
+    dialogs(page, [false, true, true, true, true]); // keep, confirm, alert; then remove, confirm
+    await restore(page, file);
+    expect((await state(page)).photos).toEqual(['new', 'old']);
+    await page.evaluate(async () => { await photoWrite([], ['p1']); });
+    await page.setInputFiles('#backupInput', file);
+    await page.waitForFunction(() => !photoBusy);
+    expect((await state(page)).photos).toEqual(['new']);
+  });
+
+  test('full backup with wallet restores into a fresh browser and unlocks', async ({ browser }) => {
+    const first = await browser.newPage();
+    await open(first);
+    dialogs(first);
+    await first.evaluate(() => go('wallet'));
+    await first.fill('input[name=pass]', PASS);
+    await first.fill('input[name=confirm]', PASS);
+    await first.click('#walletUnlockForm button');
+    await first.waitForFunction(() => walletKey);
+    await first.fill('input[name=name]', '2026 license');
+    await first.fill('input[name=starts]', '2026-12-01');
+    await first.fill('input[name=expires]', '2027-01-31');
+    await first.click('#privateWalletForm button[type=submit]');
+    await first.waitForFunction(() => walletDocs.length === 1);
+    await first.evaluate(() => { data.pins.push({ name: 'Stand', kind: 'Stand', lat: 40, lon: -89, accuracy: 5 }); save(); go('more'); });
+    const [download] = await Promise.all([first.waitForEvent('download'), first.click('#exportAll')]);
+    const file = await download.path();
+
+    const second = await (await browser.newContext()).newPage();
+    await open(second);
+    dialogs(second);
+    await restore(second, file);
+    await second.evaluate(() => go('wallet'));
+    await second.fill('input[name=pass]', PASS);
+    await second.click('#walletUnlockForm button');
+    await second.waitForFunction(() => walletKey);
+    expect(await second.evaluate(() => [walletDocs.map(d => d.name), data.pins.length])).toEqual([['2026 license'], 1]);
+  });
+
+  test('a v0.9 journal-only backup still restores', async ({ page }) => {
+    await open(page);
+    dialogs(page);
+    const file = writeJSON({ journal: [entry('t1')], pins: [{ name: 'Stand', kind: 'Stand', lat: 40, lon: -89, accuracy: 5 }], gear: [], wallet: [], weather: null, boundaries: [] });
+    await restore(page, file);
+    expect(await state(page)).toEqual({ journal: ['t1'], pins: 1, photos: [], wallet: false });
+  });
+});
+
+test.describe('photos and post-restore state', () => {
+  test('journal photos load after reopening the app', async ({ page }) => {
+    await open(page);
+    const photo = await jpeg(page);
+    await page.evaluate(async b64 => {
+      data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'e1' }); save();
+      await photoWrite([{ id: 'ph', entryId: 'e1', created: 1, blob: new Blob([from64(b64)], { type: 'image/jpeg' }) }]);
+    }, photo);
+    await page.reload();
+    await page.evaluate(() => go('journal'));
+    await expect(page.locator('#historySummary .photo-grid img')).toHaveCount(1);
+    await expect(page.locator('#journalListLive .photo-count')).toHaveText('1 photo(s)');
+  });
+
+  test('a gallery refresh failure after a committed restore is reported as restored', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.pins.push({ name: 'Old', kind: 'Stand', lat: 40, lon: -89, accuracy: 5 }); save(); });
+    const file = writeJSON(fullBackup({ journal: [entry('new')], photos: [{ id: 'p1', entryId: 'new', created: 1, jpeg: await jpeg(page) }] }));
+    await page.evaluate(() => { const real = photoAll; let calls = 0; photoAll = () => (++calls > 1 ? Promise.reject(Error('refresh failed')) : real()); window.__realPhotoAll = real; });
+    const seen = dialogs(page);
+    await restore(page, file);
+    expect(seen.at(-1)).toMatch(/^Backup restored\..*gallery could not refresh/);
+    expect(seen.some(m => m.startsWith('Could not restore'))).toBe(false);
+    expect(await page.evaluate(async () => [data.journal.map(x => x.id), data.pins.length, (await __realPhotoAll()).length, photoLoaded])).toEqual([['new'], 0, 1, false]);
+  });
+
+  test('kept unlinked photos are included in the next full backup', async ({ page }) => {
+    await open(page);
+    const photo = await jpeg(page);
+    await page.evaluate(async b64 => {
+      data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'old' }); save();
+      await photoWrite([{ id: 'orphan', entryId: 'old', created: 1, blob: new Blob([from64(b64)], { type: 'image/jpeg' }) }]);
+    }, photo);
+    const file = writeJSON(fullBackup({ journal: [entry('new')] }));
+    const seen = dialogs(page, [false, true, true]); // keep unlinked photos, confirm, alert
+    await restore(page, file);
+    expect(seen[0]).toContain('includes unlinked photos');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    const body = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    expect(body.complete).toBe(true);
+    expect(body.unlinkedPhotos).toBe(1);
+    expect(body.photos.photos.map(p => p.id)).toEqual(['orphan']);
+  });
+});
+
+test.describe('offline service worker', () => {
+  test.afterEach(async ({ request }) => {
+    await request.get('/__slow?on=0');
+    await request.get('/__release?v=');
+  });
+
+  test('a stalled network opens the cached app within 4 seconds', async ({ page, request }) => {
+    await open(page);
+    await waitForWorker(page);
+    await request.get('/__slow?on=1');
+    const start = Date.now();
+    await page.reload();
+    expect(Date.now() - start).toBeLessThan(4000);
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.1');
+  });
+
+  test('a newer release is not written into this worker\'s cache', async ({ page, request }) => {
+    await open(page);
+    await waitForWorker(page);
+    await request.get('/__release?v=v9.9.9');
+    await page.reload();
+    await expect(page.locator('#appVersion')).toHaveText('v9.9.9');
+    await page.waitForTimeout(500);
+    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v10')).match('./')).text());
+    expect(cached).toContain('id="appVersion">v0.9.1</span>');
+  });
+
+  test('offline reload opens the cached app', async ({ page, context }) => {
+    await open(page);
+    await waitForWorker(page);
+    await context.setOffline(true);
+    await page.reload();
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.1');
+  });
+});

@@ -3,6 +3,14 @@
   "compatibility_date": "2026-12-13",
   "workers_dev": true,
   "preview_urls": false,
+  // wrangler runs this before every deploy, so dist/ always holds only the allowlisted app files
+  // in scripts/build.sh, whatever the Cloudflare dashboard build command does first.
+  "build": {
+    "command": "sh scripts/build.sh"
+  },
+  // Required by `npx wrangler preview`, which Workers Builds runs for non-production branches.
+  // Empty means previews reuse the top-level settings.
+  "previews": {},
   "assets": {
     "directory": "./dist"
   }
