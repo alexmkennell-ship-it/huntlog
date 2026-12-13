@@ -203,6 +203,51 @@ test.describe('full backup restore', () => {
   });
 });
 
+test.describe('photos and post-restore state', () => {
+  test('journal photos load after reopening the app', async ({ page }) => {
+    await open(page);
+    const photo = await jpeg(page);
+    await page.evaluate(async b64 => {
+      data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'e1' }); save();
+      await photoWrite([{ id: 'ph', entryId: 'e1', created: 1, blob: new Blob([from64(b64)], { type: 'image/jpeg' }) }]);
+    }, photo);
+    await page.reload();
+    await page.evaluate(() => go('journal'));
+    await expect(page.locator('#historySummary .photo-grid img')).toHaveCount(1);
+    await expect(page.locator('#journalListLive .photo-count')).toHaveText('1 photo(s)');
+  });
+
+  test('a gallery refresh failure after a committed restore is reported as restored', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.pins.push({ name: 'Old', kind: 'Stand', lat: 40, lon: -89, accuracy: 5 }); save(); });
+    const file = writeJSON(fullBackup({ journal: [entry('new')], photos: [{ id: 'p1', entryId: 'new', created: 1, jpeg: await jpeg(page) }] }));
+    await page.evaluate(() => { const real = photoAll; let calls = 0; photoAll = () => (++calls > 1 ? Promise.reject(Error('refresh failed')) : real()); window.__realPhotoAll = real; });
+    const seen = dialogs(page);
+    await restore(page, file);
+    expect(seen.at(-1)).toMatch(/^Backup restored\..*gallery could not refresh/);
+    expect(seen.some(m => m.startsWith('Could not restore'))).toBe(false);
+    expect(await page.evaluate(async () => [data.journal.map(x => x.id), data.pins.length, (await __realPhotoAll()).length, photoLoaded])).toEqual([['new'], 0, 1, false]);
+  });
+
+  test('kept unlinked photos are included in the next full backup', async ({ page }) => {
+    await open(page);
+    const photo = await jpeg(page);
+    await page.evaluate(async b64 => {
+      data.journal.push({ species: 'Rabbit', kind: 'Sighting', date: '2026-12-01', notes: '', location: '', id: 'old' }); save();
+      await photoWrite([{ id: 'orphan', entryId: 'old', created: 1, blob: new Blob([from64(b64)], { type: 'image/jpeg' }) }]);
+    }, photo);
+    const file = writeJSON(fullBackup({ journal: [entry('new')] }));
+    const seen = dialogs(page, [false, true, true]); // keep unlinked photos, confirm, alert
+    await restore(page, file);
+    expect(seen[0]).toContain('includes unlinked photos');
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    const body = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+    expect(body.complete).toBe(true);
+    expect(body.unlinkedPhotos).toBe(1);
+    expect(body.photos.photos.map(p => p.id)).toEqual(['orphan']);
+  });
+});
+
 test.describe('offline service worker', () => {
   test.afterEach(async ({ request }) => {
     await request.get('/__slow?on=0');
