@@ -3,8 +3,12 @@
   "compatibility_date": "2026-12-13",
   "workers_dev": true,
   "preview_urls": false,
-  // No build step: the repo root is the site. .assetsignore keeps repo-only files private.
+  // wrangler runs this before every deploy, so dist/ always holds only the allowlisted app files
+  // in scripts/build.sh, whatever the Cloudflare dashboard build command does first.
+  "build": {
+    "command": "sh scripts/build.sh"
+  },
   "assets": {
-    "directory": "./"
+    "directory": "./dist"
   }
 }
