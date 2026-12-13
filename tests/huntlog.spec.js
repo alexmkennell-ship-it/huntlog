@@ -1,4 +1,4 @@
-// Regression tests for v0.9.2: full backups, all-or-nothing restore and the offline service worker.
+// Regression tests for v0.9.3: full backups, all-or-nothing restore and the offline service worker.
 // Run from tests/: npm install && npx playwright test
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
@@ -261,7 +261,7 @@ test.describe('offline service worker', () => {
     const start = Date.now();
     await page.reload();
     expect(Date.now() - start).toBeLessThan(4000);
-    await expect(page.locator('#appVersion')).toHaveText('v0.9.2');
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.3');
   });
 
   test('a newer release is not written into this worker\'s cache', async ({ page, request }) => {
@@ -271,8 +271,8 @@ test.describe('offline service worker', () => {
     await page.reload();
     await expect(page.locator('#appVersion')).toHaveText('v9.9.9');
     await page.waitForTimeout(500);
-    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v11')).match('./')).text());
-    expect(cached).toContain('id="appVersion">v0.9.2</span>');
+    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v12')).match('./')).text());
+    expect(cached).toContain('id="appVersion">v0.9.3</span>');
   });
 
   test('offline reload opens the cached app', async ({ page, context }) => {
@@ -280,7 +280,7 @@ test.describe('offline service worker', () => {
     await waitForWorker(page);
     await context.setOffline(true);
     await page.reload();
-    await expect(page.locator('#appVersion')).toHaveText('v0.9.2');
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.3');
   });
 });
 
@@ -331,5 +331,102 @@ test.describe('wallet recovery', () => {
     await page.click('#walletResetForm button');
     await expect(page.locator('#walletMessage')).toContainText('Wallet ready');
     expect(await page.evaluate(async pass=>({old:await vaultArchiveRead((await vaultArchives())[0]),docs:(await decryptWallet(await vaultRead(),pass)).docs}),NEWPASS)).toEqual({old:original,docs:[]});
+  });
+});
+
+test.describe('gear and wishlist', () => {
+  test('legacy gear stays owned and packed; adding a purchase link preserves the check',async({page})=>{
+    await open(page);
+    await page.evaluate(()=>{data.gear=[{name:'Boots',checked:true}];save();go('gear')});
+    await expect(page.locator('[data-check="0"]')).toBeChecked();
+    await page.locator('[data-gear-edit="0"]').click();
+    await page.fill('#gearForm input[name=store]','Local outfitter');
+    await page.fill('#gearForm input[name=url]','https://example.com/boots');
+    await page.click('#gearForm button[type=submit]');
+    await expect(page.locator('[data-check="0"]')).toBeChecked();
+    await expect(page.getByRole('link',{name:'Open saved link'})).toHaveAttribute('href','https://example.com/boots');
+    await page.reload();
+    await page.evaluate(()=>go('gear'));
+    await expect(page.locator('[data-check="0"]')).toBeChecked();
+    await expect(page.getByText('Purchased from: Local outfitter')).toBeVisible();
+  });
+  test('wishlist item can be marked purchased without duplicate or lost metadata',async({page})=>{
+    await open(page);await page.evaluate(()=>go('gear'));
+    await page.click('#gearAddWish');
+    await page.fill('#gearForm input[name=name]','Field backpack');
+    await page.fill('#gearForm input[name=store]','Outdoor shop');
+    await page.fill('#gearForm input[name=url]','https://example.com/pack');
+    await page.fill('#gearForm textarea[name=notes]','Green');
+    await page.click('#gearForm button[type=submit]');
+    await expect(page.locator('[data-gear-buy="0"]')).toBeVisible();
+    await expect(page.locator('[data-check="0"]')).toHaveCount(0);
+    await page.click('[data-gear-buy="0"]');
+    await expect(page.locator('[data-check="0"]')).not.toBeChecked();
+    expect(await page.evaluate(()=>data.gear)).toEqual([{name:'Field backpack',checked:false,status:'owned',store:'Outdoor shop',url:'https://example.com/pack',notes:'Green'}]);
+  });
+  test('gear metadata round trips through a full backup',async({page})=>{
+    await open(page);
+    const items=[{name:'Boots',checked:true,status:'owned',store:'Shop',url:'https://example.com/boots',notes:'Size 12'},{name:'Pack',checked:false,status:'wishlist',store:'Shop',url:'https://example.com/pack',notes:'Green'}];
+    await page.evaluate(items=>{data.gear=items;save();go('more')},items);
+    const [download]=await Promise.all([page.waitForEvent('download'),page.click('#exportAll')]);
+    const file=await download.path();
+    await page.evaluate(()=>{data.gear=[];save()});
+    dialogs(page);
+    await restore(page,file);
+    expect(await page.evaluate(()=>data.gear)).toEqual(items);
+  });
+  test('unsafe link schemes and credentials are rejected and escaped output is safe',async({page})=>{
+    await open(page);
+    expect(await page.evaluate(()=>['javascript:alert(1)','data:text/html,hi','https://user:pass@example.com','//example.com'].every(url=>{try{safeGearUrl(url);return false}catch{return true}}))).toBe(true);
+    const html=await page.evaluate(()=>{data.gear=[{name:'<img src=x onerror=alert(1)>',checked:false,status:'owned',url:'https://example.com/?a=1&b=2',store:'<test>'}];return gearCards('owned')});
+    expect(html).not.toContain('<img src=x');
+    expect(html).toContain('&amp;b=2');
+    expect(html).toContain('rel="noopener noreferrer"');
+  });
+});
+
+test.describe('gear backups stay restorable', () => {
+  test('legacy blank-named gear and an odd stored link survive a full backup round trip', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.gear = [{ name: '  ', checked: true }, { name: 'Boots', checked: false, url: 'not a url' }]; save(); go('more'); });
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    expect(download.suggestedFilename()).toMatch(/^huntlog-full-backup-/);
+    const file = await download.path();
+    await page.evaluate(() => { data.gear = []; save(); });
+    const seen = dialogs(page);
+    await restore(page, file);
+    expect(seen.some(m => m.startsWith('Could not restore'))).toBe(false);
+    expect(await page.evaluate(() => data.gear)).toEqual([
+      { name: 'Unnamed item', checked: true, status: 'owned', store: '', url: '', notes: '' },
+      { name: 'Boots', checked: false, status: 'owned', store: '', url: '', notes: 'Saved link: not a url' },
+    ]);
+  });
+
+  test('export asks before writing a file this version cannot restore', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.gear = [{ name: 'Knife', checked: false }]; data.journal = [{ species: 'Unknown beast', kind: 'Sighting', date: '2026-12-01', notes: '' }]; save(); go('more'); });
+    const seen = dialogs(page, [false, true, true]); // decline, then accept and dismiss the notice
+    let downloaded = false;
+    page.on('download', () => { downloaded = true; });
+    await page.click('#exportAll');
+    await page.waitForTimeout(500);
+    expect(seen[0]).toContain('would not restore');
+    expect(downloaded).toBe(false);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    expect(download.suggestedFilename()).toMatch(/^huntlog-unverified-backup-/);
+    expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).complete).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem('huntlog-last-full-backup'))).toBeNull();
+  });
+
+  test('the gear form still rejects unsafe links', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => go('gear'));
+    const seen = dialogs(page);
+    await page.fill('#gearForm input[name=name]', 'Pack');
+    await page.fill('#gearForm input[name=url]', 'javascript:alert(1)');
+    await page.click('#gearForm button[type=submit]');
+    await expect.poll(() => seen.length).toBe(1);
+    expect(seen[0]).toContain('normal website link');
+    expect(await page.evaluate(() => data.gear.length)).toBe(0);
   });
 });
