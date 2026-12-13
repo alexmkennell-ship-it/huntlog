@@ -384,3 +384,49 @@ test.describe('gear and wishlist', () => {
     expect(html).toContain('rel="noopener noreferrer"');
   });
 });
+
+test.describe('gear backups stay restorable', () => {
+  test('legacy blank-named gear and an odd stored link survive a full backup round trip', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.gear = [{ name: '  ', checked: true }, { name: 'Boots', checked: false, url: 'not a url' }]; save(); go('more'); });
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    expect(download.suggestedFilename()).toMatch(/^huntlog-full-backup-/);
+    const file = await download.path();
+    await page.evaluate(() => { data.gear = []; save(); });
+    const seen = dialogs(page);
+    await restore(page, file);
+    expect(seen.some(m => m.startsWith('Could not restore'))).toBe(false);
+    expect(await page.evaluate(() => data.gear)).toEqual([
+      { name: 'Unnamed item', checked: true, status: 'owned', store: '', url: '', notes: '' },
+      { name: 'Boots', checked: false, status: 'owned', store: '', url: '', notes: 'Saved link: not a url' },
+    ]);
+  });
+
+  test('export asks before writing a file this version cannot restore', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => { data.gear = [{ name: 'Knife', checked: false }]; data.journal = [{ species: 'Unknown beast', kind: 'Sighting', date: '2026-12-01', notes: '' }]; save(); go('more'); });
+    const seen = dialogs(page, [false, true, true]); // decline, then accept and dismiss the notice
+    let downloaded = false;
+    page.on('download', () => { downloaded = true; });
+    await page.click('#exportAll');
+    await page.waitForTimeout(500);
+    expect(seen[0]).toContain('would not restore');
+    expect(downloaded).toBe(false);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exportAll')]);
+    expect(download.suggestedFilename()).toMatch(/^huntlog-unverified-backup-/);
+    expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).complete).toBe(false);
+    expect(await page.evaluate(() => localStorage.getItem('huntlog-last-full-backup'))).toBeNull();
+  });
+
+  test('the gear form still rejects unsafe links', async ({ page }) => {
+    await open(page);
+    await page.evaluate(() => go('gear'));
+    const seen = dialogs(page);
+    await page.fill('#gearForm input[name=name]', 'Pack');
+    await page.fill('#gearForm input[name=url]', 'javascript:alert(1)');
+    await page.click('#gearForm button[type=submit]');
+    await expect.poll(() => seen.length).toBe(1);
+    expect(seen[0]).toContain('normal website link');
+    expect(await page.evaluate(() => data.gear.length)).toBe(0);
+  });
+});

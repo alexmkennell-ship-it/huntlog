@@ -6,6 +6,8 @@
 - Mark purchased moves a wishlist item into the packing checklist without duplicating it; it starts unchecked.
 - Existing checklist records remain owned gear with their checked states intact. Both lists and metadata are included in journal/full backups and restored by this release. Earlier app versions do not preserve the new metadata when restoring a newer backup.
 - Only normal HTTP(S) URLs are accepted; links are opened on demand and never fetched automatically. Lists are usable offline; external sites require connectivity.
+- Restored and stored gear is tidied rather than rejected: a blank legacy name becomes "Unnamed item" and a stored link that isn't a normal web address moves into the notes, so existing backups keep restoring. New links entered in the form are still checked strictly.
+- Export checks that this version can restore the records first. If not, it asks before downloading, names the file `huntlog-unverified-backup-…`, and doesn't count it as a full backup.
 - Added gear regression tests. No changes to wallet encryption or recovery.
 
 ## v0.9.2
