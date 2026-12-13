@@ -1,0 +1,10 @@
+.git
+.github
+.assetsignore
+.gitignore
+wrangler.jsonc
+_headers
+README.md
+PROJECT.md
+node_modules
+tests

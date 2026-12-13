@@ -3,7 +3,8 @@
   "compatibility_date": "2026-12-13",
   "workers_dev": true,
   "preview_urls": false,
+  // No build step: the repo root is the site. .assetsignore keeps repo-only files private.
   "assets": {
-    "directory": "./dist"
+    "directory": "./"
   }
 }
