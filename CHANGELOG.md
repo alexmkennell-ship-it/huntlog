@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.9.3
+
+- Separate owned gear and wishlist with editable seller, purchase/product URL and notes.
+- Mark purchased moves a wishlist item into the packing checklist without duplicating it; it starts unchecked.
+- Existing checklist records remain owned gear with their checked states intact. Both lists and metadata are included in journal/full backups and restored by this release. Earlier app versions do not preserve the new metadata when restoring a newer backup.
+- Only normal HTTP(S) URLs are accepted; links are opened on demand and never fetched automatically. Lists are usable offline; external sites require connectivity.
+- Added gear regression tests. No changes to wallet encryption or recovery.
+
 ## v0.9.2
 
 - Locked wallet: verify an existing encrypted backup using its own passphrase and explicitly replace the active vault. The previous ciphertext is retained in the same IndexedDB transaction; export retained wallets separately.
