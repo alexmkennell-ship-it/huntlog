@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.9.2
+
+- Locked wallet: verify an existing encrypted backup using its own passphrase and explicitly replace the active vault. The previous ciphertext is retained in the same IndexedDB transaction; export retained wallets separately.
+- Reset: explicitly create an empty wallet with a new passphrase while preserving prior ciphertext. This cannot decrypt a forgotten passphrase.
+- Change passphrase while unlocked with current passphrase, fresh salt and IV, and verification before commit.
+- Recheck wallet storage when reopening Licenses; distinguish stale unlock/create state and reject stale concurrent active-vault writes.
+- Do not rerender an already-locked idle wallet when the file chooser backgrounds the app. Unlocked wallet still locks on background.
+- Same vault schema and encryption, no changes to journal, photo or gear stores. Retained encrypted wallets occupy storage and are not included in the consolidated backup; export individually. Existing backups are compatible. No recovery key in this release. Safari and installed iOS app storage may differ; this supports manual transfer, not synchronization. Real iPhone tests required.
+
 ## v0.9.1 (2026-12-13)
 
 ### Changed
