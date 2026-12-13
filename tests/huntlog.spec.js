@@ -1,4 +1,4 @@
-// Regression tests for v0.9.1: full backups, all-or-nothing restore and the offline service worker.
+// Regression tests for v0.9.2: full backups, all-or-nothing restore and the offline service worker.
 // Run from tests/: npm install && npx playwright test
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
@@ -170,7 +170,7 @@ test.describe('full backup restore', () => {
     await open(first);
     dialogs(first);
     await first.evaluate(() => go('wallet'));
-    await first.fill('input[name=pass]', PASS);
+    await first.fill('#walletUnlockForm input[name=pass]', PASS);
     await first.fill('input[name=confirm]', PASS);
     await first.click('#walletUnlockForm button');
     await first.waitForFunction(() => walletKey);
@@ -188,7 +188,7 @@ test.describe('full backup restore', () => {
     dialogs(second);
     await restore(second, file);
     await second.evaluate(() => go('wallet'));
-    await second.fill('input[name=pass]', PASS);
+    await second.fill('#walletUnlockForm input[name=pass]', PASS);
     await second.click('#walletUnlockForm button');
     await second.waitForFunction(() => walletKey);
     expect(await second.evaluate(() => [walletDocs.map(d => d.name), data.pins.length])).toEqual([['2026 license'], 1]);
@@ -261,7 +261,7 @@ test.describe('offline service worker', () => {
     const start = Date.now();
     await page.reload();
     expect(Date.now() - start).toBeLessThan(4000);
-    await expect(page.locator('#appVersion')).toHaveText('v0.9.1');
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.2');
   });
 
   test('a newer release is not written into this worker\'s cache', async ({ page, request }) => {
@@ -271,8 +271,8 @@ test.describe('offline service worker', () => {
     await page.reload();
     await expect(page.locator('#appVersion')).toHaveText('v9.9.9');
     await page.waitForTimeout(500);
-    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v10')).match('./')).text());
-    expect(cached).toContain('id="appVersion">v0.9.1</span>');
+    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v11')).match('./')).text());
+    expect(cached).toContain('id="appVersion">v0.9.2</span>');
   });
 
   test('offline reload opens the cached app', async ({ page, context }) => {
@@ -280,6 +280,56 @@ test.describe('offline service worker', () => {
     await waitForWorker(page);
     await context.setOffline(true);
     await page.reload();
-    await expect(page.locator('#appVersion')).toHaveText('v0.9.1');
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.2');
+  });
+});
+
+test.describe('wallet recovery', () => {
+  const NEWPASS = 'new secure wallet passphrase';
+  async function setupRecovery(page) {
+    await open(page);
+    const original=await walletEnvelope(page);
+    const incoming=await page.evaluate(async pass=>{
+      const salt=crypto.getRandomValues(new Uint8Array(16));
+      return encryptWallet([{id:'license',name:'Restored license',kind:DOC_TYPES[0],state:'Illinois',issued:'2026-12-01',expires:'2027-01-31',notes:''}],await deriveWallet(pass,salt),salt);
+    },NEWPASS);
+    await page.evaluate(async envelope=>{await vaultWrite(envelope,true);data.journal.push({species:'Rabbit',kind:'Sighting',date:'2026-12-01',notes:'Keep me',id:'j'});save();go('wallet')},original);
+    await expect(page.locator('#walletRetry')).toBeVisible();
+    await page.getByText('Forgot passphrase / recover wallet',{exact:true}).click();
+    await page.setInputFiles('#walletRecoverForm input[name=backup]',writeJSON(incoming));
+    await page.fill('#walletRecoverForm input[name=ack]','REPLACE');
+    return {original,incoming};
+  }
+  test('verified recovery replaces active vault but archives the original and preserves journal',async({page})=>{
+    const {original,incoming}=await setupRecovery(page);dialogs(page);
+    await page.fill('#walletRecoverForm input[name=pass]',NEWPASS);
+    await page.click('#walletRecoverForm button');
+    await expect(page.getByRole('heading',{name:'Restored license'})).toBeVisible();
+    const result=await page.evaluate(async()=>({active:await vaultRead(),old:await vaultArchiveRead((await vaultArchives())[0]),journal:data.journal[0].notes}));
+    expect(result).toEqual({active:incoming,old:original,journal:'Keep me'});
+  });
+  test('wrong backup passphrase leaves active vault and archives unchanged',async({page})=>{
+    const {original}=await setupRecovery(page);
+    await page.fill('#walletRecoverForm input[name=pass]','wrong passphrase');
+    await page.click('#walletRecoverForm button');
+    await expect(page.locator('#walletMessage')).toContainText('Incorrect passphrase');
+    expect(await page.evaluate(async()=>[await vaultRead(),await vaultArchives()])).toEqual([original,[]]);
+  });
+  test('stale active vault cannot be replaced',async({page})=>{
+    const {original,incoming}=await setupRecovery(page);
+    await page.evaluate(e=>vaultWrite(e),incoming);
+    const rejected=await page.evaluate(async({original,incoming})=>{try{await vaultReplace(original,incoming,true);return false}catch{return true}},{original,incoming});
+    expect(rejected).toBe(true);
+    expect(await page.evaluate(async()=>[await vaultRead(),await vaultArchives()])).toEqual([incoming,[]]);
+  });
+  test('reset keeps old ciphertext and creates a new empty encrypted vault',async({page})=>{
+    const {original}=await setupRecovery(page);dialogs(page);
+    await page.getByText('Start over without a backup',{exact:true}).click();
+    await page.fill('#walletResetForm input[name=newPass]',NEWPASS);
+    await page.fill('#walletResetForm input[name=newConfirm]',NEWPASS);
+    await page.fill('#walletResetForm input[name=ack]','RESET');
+    await page.click('#walletResetForm button');
+    await expect(page.locator('#walletMessage')).toContainText('Wallet ready');
+    expect(await page.evaluate(async pass=>({old:await vaultArchiveRead((await vaultArchives())[0]),docs:(await decryptWallet(await vaultRead(),pass)).docs}),NEWPASS)).toEqual({old:original,docs:[]});
   });
 });
