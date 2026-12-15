@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.9.4
+
+- Search journal entries across species, dates, states, locations and notes. Filtering no longer resets an unsaved entry.
+
 ## v0.9.3
 
 - Separate owned gear and wishlist with editable seller, purchase/product URL and notes.
