@@ -1,7 +1,7 @@
 // HuntLog offline shell.
 // Keep RELEASE in sync with id="appVersion" and RELEASE/SHELL_VERSION in index.html.
-const RELEASE = 'v0.9.3';
-const CACHE = 'huntlog-shell-v12';
+const RELEASE = 'v0.9.4';
+const CACHE = 'huntlog-shell-v13';
 const SHELL = ['./', './manifest.webmanifest', './icon.svg', './icons/apple-touch-icon.png', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 // Background refreshes give up after this long so a stalled connection can't keep the worker alive.
 const REFRESH_LIMIT_MS = 30000;

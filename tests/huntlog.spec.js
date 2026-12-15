@@ -1,4 +1,4 @@
-// Regression tests for v0.9.3: full backups, all-or-nothing restore and the offline service worker.
+// Regression tests for v0.9.4: full backups, all-or-nothing restore and the offline service worker.
 // Run from tests/: npm install && npx playwright test
 const { test, expect } = require('@playwright/test');
 const fs = require('fs');
@@ -261,7 +261,7 @@ test.describe('offline service worker', () => {
     const start = Date.now();
     await page.reload();
     expect(Date.now() - start).toBeLessThan(4000);
-    await expect(page.locator('#appVersion')).toHaveText('v0.9.3');
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.4');
   });
 
   test('a newer release is not written into this worker\'s cache', async ({ page, request }) => {
@@ -271,8 +271,8 @@ test.describe('offline service worker', () => {
     await page.reload();
     await expect(page.locator('#appVersion')).toHaveText('v9.9.9');
     await page.waitForTimeout(500);
-    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v12')).match('./')).text());
-    expect(cached).toContain('id="appVersion">v0.9.3</span>');
+    const cached = await page.evaluate(async () => (await (await caches.open('huntlog-shell-v13')).match('./')).text());
+    expect(cached).toContain('id="appVersion">v0.9.4</span>');
   });
 
   test('offline reload opens the cached app', async ({ page, context }) => {
@@ -280,7 +280,7 @@ test.describe('offline service worker', () => {
     await waitForWorker(page);
     await context.setOffline(true);
     await page.reload();
-    await expect(page.locator('#appVersion')).toHaveText('v0.9.3');
+    await expect(page.locator('#appVersion')).toHaveText('v0.9.4');
   });
 });
 
@@ -429,4 +429,24 @@ test.describe('gear backups stay restorable', () => {
     expect(seen[0]).toContain('normal website link');
     expect(await page.evaluate(() => data.gear.length)).toBe(0);
   });
+});
+
+test('journal search and type filter preserve drafts and original edit indices', async ({page})=>{
+  await open(page);
+  await page.evaluate(()=>{
+    data.journal=['South','North'].map((location,i)=>({
+      id:'check'+i,location,kind:i?'Harvest':'Sighting',species:species[0],
+      notes:'Oak ridge',date:'2026-11-10',state:'Illinois'
+    }));
+    go('journal');
+  });
+  const draft=page.locator('#journalForm textarea');
+  await draft.fill('Work in progress');
+  await page.fill('#journalSearch','north OAK');
+  await expect(page.locator('#journalListLive [data-edit]')).toHaveAttribute('data-edit','1');
+  await page.selectOption('#journalFilter','Sighting');
+  await expect(page.locator('#journalListLive [data-edit]')).toHaveCount(0);
+  await page.fill('#journalSearch','');
+  await expect(page.locator('#journalListLive [data-edit]')).toHaveAttribute('data-edit','0');
+  await expect(draft).toHaveValue('Work in progress');
 });
